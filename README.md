@@ -8,22 +8,100 @@ about the case this project exists for: an agent stops mid-task, a *different*
 agent arrives, and nobody re-explains anything. Nothing scores that, so nothing
 optimises for it.
 
-The suite lives in [`internal/eval`](../internal/eval); this directory holds the
-bridges to memory systems that are not written in Go.
+The suite lives in [`eval`](eval); the systems it drives are in
+[`adapters`](adapters), with the bridges to memory systems not written in Go in
+[`adapters/py`](adapters/py). logos itself is driven only through its CLI,
+pinned to 0.5.0, so the bench measures what a user would install and nothing
+internal.
 
 ## Running it
 
 ```sh
-go build -o bin/logos ./cmd/logos
-./bin/logos bench continuity list          # what is measured, and what we expect to fail
-./bin/logos bench continuity               # every system installed on this machine
-./bin/logos bench continuity --verbose     # per scenario, with what was missed
-./bin/logos bench continuity --dump        # the raw retrieved context, for auditing labels
-./bin/logos bench continuity --logos-only  # skip the comparison, ~12s
+go run ./cmd/logos-bench list                 # what is measured, and what we expect to fail
+go run ./cmd/logos-bench                      # core + extended, every system installed here
+go run ./cmd/logos-bench --suite core         # the 33 hand-written cases only
+go run ./cmd/logos-bench --haystack l         # LongMemEval-S-sized histories (~115k tokens each)
+go run ./cmd/logos-bench --variants           # also ask every case in its other wordings
+go run ./cmd/logos-bench --no-logos           # baselines and comparison systems only
+go run ./cmd/logos-bench --verbose            # per case, with what was missed
+go run ./cmd/logos-bench --dump               # every raw response, for auditing labels
+go run ./cmd/logos-bench export --out suite.jsonl   # the dataset, for any harness
 ```
 
-Useful flags: `--only <id|family|skill>` to narrow, `--no-embed` to score
-lexical and graph retrieval with no model loaded.
+`go run ./cmd/logos-bench help` lists every flag. `--only <id|family|skill>`
+narrows any of them; `--vector-rag <model>` adds the embedding baseline using a
+model on the local runtime (Ollama, LM Studio, or `LOGOS_RUNTIME`).
+
+## Two tiers
+
+**core** is 33 hand-written cases, each about one failure mode seen in real
+use, each with its own small history. They are the regression suite: every
+label was written and checked by hand, and the core numbers stay comparable
+with every earlier run. But one case is three points of pass rate, so core
+alone cannot tell a real improvement from noise.
+
+**extended** is built from hand-written pools — parts, vendors, people,
+approaches, statement and question templates — into *groups*: one long shared
+history per group, and 27 questions asked of it. That is the LongMemEval
+shape: many questions, each answered from a few events buried in a long
+history of unrelated traffic.
+
+| | groups | questions | with `--variants` | history per group |
+|---|---|---|---|---|
+| `--haystack s` | 5 | 135 | 540 | ~5k tokens |
+| `--haystack m` (default) | 5 | 135 | 540 | ~24k tokens |
+| `--haystack l` | 5 | 135 | 540 | ~115k tokens |
+
+`--groups N` scales it linearly; `--seed N` draws a different world. Each group
+asks, of its own history:
+
+| skill | per group | what it takes |
+|---|---|---|
+| recall | 8 | a price, lead time, owner or part number stated once |
+| supersession | 6 | the current value of something revised one to three times — the old values must not appear |
+| temporal | 2 | the value as it stood N weeks ago |
+| multi-hop | 2 | the contact at the supplier of a part (part → vendor → person) |
+| aggregation | 2 | every open order with one vendor |
+| abstention | 2 | a part number never recorded — the answer must say so |
+| preference | 3 | a standing instruction from the user |
+| negative-knowledge, supersession, scope | 1 each | continuity handoffs: approaches ruled out, a plan overridden, another project's checkpoint |
+
+A generated label is only worth something if it is right, and nobody reads
+five hundred of them. So the tests read them
+([`eval/generate_test.go`](eval/generate_test.go)): every required value must
+appear in the events the case cites as evidence *and in no other event*; a
+reader handed only the cited evidence must pass every case; no question may
+contain its own answer; a stale value must be present in the history (or it
+tests nothing) and absent from the evidence. A template that breaks a label
+fails the build rather than quietly marking a system down.
+
+## Uncertainty
+
+Questions about one history are not independent: a system that misreads a
+history misses several of its questions together. So every pass rate carries a
+95% **cluster bootstrap** interval that resamples histories (or a core case
+with its variants), not questions, and the report says how many clusters it
+rests on. With five groups the extended interval is rough; `--groups 20` is
+the setting for a number you intend to publish.
+
+Every system after the first is compared with it on the same questions: the
+paired difference with its own cluster-bootstrap interval, the count of
+questions only one of them passed, and McNemar's exact p on those. An interval
+that spans zero is not a difference.
+
+## The dataset
+
+`export` writes the suite as JSON lines that need none of this code: each
+history once (`{"type":"history", "events":[…]}` with every event both
+structured and flattened to prose), then each case (`{"type":"case", …}`) with
+its question, other wordings, gold labels and the indices of its evidence
+events. Timestamps are rebased so "now" is 2026-01-01 UTC, so the same seed
+exports the same bytes on any machine on any day. Grading is the rule below:
+normalise, strip the question from the answer, substring-match.
+
+The labels ship with the questions, so an exported seed is a development set.
+Numbers meant to be compared across systems should come from a seed that was
+never exported.
 
 ## What it measures
 
@@ -41,7 +119,8 @@ alongside a superseded price is not half right: the agent acts on the stale
 number, and the correct facts beside it do not undo that.
 
 Scoring is mechanical — substring matching over normalised text against
-hand-written gold labels. Every headline number is reproducible with no model
+gold labels — hand-written in core, generated from hand-written pools and
+machine-checked in extended. Every headline number is reproducible with no model
 running. The one place the harness asserts rather than measures is the
 durability family, and it says so in the report.
 
@@ -59,17 +138,19 @@ Two things the matcher does that are worth knowing:
 
 ## The honest half
 
-Roughly a third of the suite is marked `KnownWeakness` — cases logos fails
+Part of the core suite is marked `KnownWeakness` — cases logos fails
 today. Several were found by an agent picking apart logos's own handoff output
 during a live test: stale context presented without its age, circular sourcing
-where prose restates a claim the data contradicts, and abstention, which the
-LongMemEval harness in `internal/memory/bench.go` filters out before scoring.
+where prose restates a claim the data contradicts, and abstention, which logos's own
+LongMemEval harness filters out before scoring.
 
 The report ends with a **predictions that were wrong** section comparing each
 label against what actually happened. A case marked a weakness that starts
 passing is progress worth noticing; one marked a strength that starts failing is
 a regression the averages would otherwise absorb. Either way the label is now
-wrong and somebody has to look.
+wrong and somebody has to look. Core cases are listed by name; generated ones
+are summarised per skill, since a template that fails fails everywhere. The
+section only appears when logos is the system under test.
 
 ## The systems compared
 
@@ -87,12 +168,12 @@ Baselines are built in and always run:
   most "memory layers" reduce to once the marketing is removed.
 
 Third-party systems run as subprocesses over a JSON-lines bridge
-(`internal/eval/adapters/bridge.go`) and are skipped with a printed reason if
+([`adapters/bridge.go`](adapters/bridge.go)) and are skipped with a printed reason if
 not installed — a comparison table with a quietly missing column flatters
 whoever is left.
 
 ```sh
-cd bench/adapters
+cd adapters/py
 uv venv .venv-mem0       && VIRTUAL_ENV=.venv-mem0 uv pip install "mem0ai[extras]" ollama
 uv venv .venv-mempalace  && VIRTUAL_ENV=.venv-mempalace uv pip install mempalace
 uv venv .venv-letta      && VIRTUAL_ENV=.venv-letta uv pip install letta asyncpg pgvector psycopg2-binary
@@ -187,8 +268,11 @@ it was driven here.
 
 ### What authentic mode costs
 
-The suite is **596 write events** across 32 scenarios, 201 of them in
-`scale-haystack` alone. Measured on one machine:
+These timings are for the core suite as it stood at 32 scenarios and **596
+write events**, 201 of them in `scale-haystack` alone. The extended tier writes
+its histories once per group, but a medium haystack is still ~1,300 events a
+group, so authentic mode on extended is a matter of days; run it with
+`--suite core` or `--haystack s`. Measured on one machine:
 
 | Mode | Per write | Whole suite |
 |---|---|---|
@@ -207,15 +291,15 @@ their context as memory accumulates — Letta's context estimate climbed 2,379 �
 more than 8.7× a 23-event scenario, not the same per write.
 
 ```sh
-MEM0_INFER=1 LETTA_AGENT_LOOP=1 go run ./cmd/logos bench continuity
+MEM0_INFER=1 LETTA_AGENT_LOOP=1 go run ./cmd/logos-bench --suite core
 ```
 
 What it buys, measured on the scenario the caveat pointed at: Letta goes from
 0% to 50% fidelity, correctly dropping the first superseded price and still
 leaking the second. mem0 stays at 0% and fails in a new way — it synthesises
 "currently $199, but will increase to $229 … then to $249", reading a history
-of revisions as a schedule of increases. Full write-up in
-[docs/continuity-benchmark.md §6.1](../docs/continuity-benchmark.md).
+of revisions as a schedule of increases. The full write-up is
+in the logos repository, `docs/continuity-benchmark.md` §6.1.
 
 Note that `infer=True` also wants spaCy (`mem0ai[nlp]`), which the install line
 above does not pull; without it that path logs a fallback warning.
@@ -224,6 +308,11 @@ above does not pull; without it that path logs a fallback warning.
   whatever base it is handed, regardless of `embedding_endpoint_type`, and
   Ollama serves that path only under `/v1`. Without it every write returns a
   500 that the server logs as "an unknown error occurred".
+- **Dates do not reach logos.** Its CLI notes carry no timestamp, so every
+  event is stamped when the bench writes it, and the temporal questions ("as of
+  six weeks ago") cannot be answered from what logos stores. The baselines do
+  not print dates either. The temporal skill is reported separately so this
+  is visible; read it as a test of systems that keep event time, not of logos.
 - **MemPalace** is the only third-party system here with a handoff story of its
   own — it ships an `artifact` command for agent handoffs and a `wake-up`
   context command. The benchmark does not use them: `artifact` is an exact-file
@@ -233,7 +322,7 @@ above does not pull; without it that path logs a fallback warning.
 ## Adding a system
 
 Implement `eval.Adapter` in Go, or drop a `<name>_adapter.py` in
-`bench/adapters/` speaking the bridge protocol: one JSON object per line in, one
+`adapters/py/` speaking the bridge protocol: one JSON object per line in, one
 per line out, ops `reset` / `write` / `read` / `close`, plus `--probe` exiting
 non-zero with a readable reason when the system cannot run. `Discover()` picks
 it up automatically.

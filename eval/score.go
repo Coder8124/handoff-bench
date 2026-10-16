@@ -9,9 +9,9 @@ import (
 //
 // Every headline number here can be computed with no model running, which is
 // what makes the suite reproducible on a plane and comparable between two
-// people who never talk to each other. A model-judged layer exists (judge.go)
-// and answers a question matching cannot — whether an agent handed this context
-// actually avoids repeating the ruled-out work — but it sits on top and is
+// people who never talk to each other. A model-judged layer — whether an agent
+// handed this context actually avoids repeating the ruled-out work — is the
+// planned next step and does not exist yet; when it does it sits on top and is
 // reported separately. If the two ever disagree, that disagreement is a finding
 // about the metric, not a tie to be broken silently.
 
@@ -108,7 +108,30 @@ type Scenario struct {
 	// what it varies ("" for the case as written). Variant describes it for
 	// the report.
 	Base, Axis, Variant string
+
+	// Tier is TierCore for the hand-written cases and TierExtended for the
+	// ones generate.go builds from hand-written pools. The two are reported
+	// apart, so the core numbers stay comparable with every earlier run.
+	Tier string
+
+	// Group names a history shared with other scenarios. Consecutive
+	// scenarios with the same Group have identical Setup, and Run writes it
+	// once and asks every question against it — the way LoCoMo asks many
+	// questions of one conversation. Empty means the case has its own history.
+	Group string
+
+	// Evidence indexes the Setup events that hold the answer, so a reader can
+	// check a label against its source without searching the history, and a
+	// test can check that no other event could satisfy it. Set by the
+	// generator; the hand-written cases are small enough to read.
+	Evidence []int
 }
+
+// Tiers.
+const (
+	TierCore     = "core"
+	TierExtended = "extended"
+)
 
 // A Score is one adapter's result on one scenario.
 type Score struct {
@@ -119,6 +142,7 @@ type Score struct {
 	Adapter  string
 
 	Base, Axis, Variant string
+	Tier, Group         string
 
 	CarryHit, CarryTotal   int
 	LeakHit, LeakTotal     int
@@ -219,6 +243,10 @@ func grade(sc Scenario, ad string, r Response) Score {
 		Scenario: sc.ID, Family: sc.Family, Skill: sc.Skill, Known: sc.Known,
 		Adapter: ad, Tokens: Tokens(r.Text), Budget: sc.Query.Budget, Err: r.Err,
 		Base: sc.Base, Axis: sc.Axis, Variant: sc.Variant,
+		Tier: sc.Tier, Group: sc.Group,
+	}
+	if out.Tier == "" {
+		out.Tier = TierCore
 	}
 	if out.Base == "" {
 		out.Base = sc.ID

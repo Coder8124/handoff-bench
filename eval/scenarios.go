@@ -62,12 +62,16 @@ func msg(days int, actor, text string) Event {
 	return Event{TS: ago(days), Actor: actor, Kind: KindMessage, Text: text}
 }
 
-// Suite returns the whole benchmark.
+// Suite returns the hand-written cases: the core tier, and the headline every
+// earlier run was reported on. Extended adds the generated tier beside it.
 func Suite() []Scenario {
 	var s []Scenario
 	s = append(s, continuity()...)
 	s = append(s, memoryCases()...)
 	s = append(s, durability()...)
+	for i := range s {
+		s[i].Tier = TierCore
+	}
 	return s
 }
 

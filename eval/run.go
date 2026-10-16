@@ -41,25 +41,42 @@ func Select(suite []Scenario, only string) []Scenario {
 // between cases — a store that answered the last question well should get no
 // help on the next one. Setup events are delivered in timestamp order, exactly
 // as written, to every adapter alike.
+//
+// The one exception is a shared history. Consecutive scenarios with the same
+// Group have the same Setup, so it is written once and every question in the
+// group is asked against it. Nothing carries between groups, and a read is
+// assumed not to change what the next read sees — true of every system here,
+// and the reason a case that drops derived state never shares.
 func Run(ad Adapter, suite []Scenario, opt Options) ([]Score, error) {
 	scores := make([]Score, 0, len(suite))
 
+	var (
+		loaded   string // the Group whose history is in the store, if any
+		writeErr error  // why that history failed to load, for every case in it
+	)
 	for i, sc := range suite {
 		if opt.Progress != nil {
 			opt.Progress(ad.Name(), sc.ID, i+1, len(suite))
 		}
-		if err := ad.Reset(); err != nil {
-			return nil, fmt.Errorf("%s: reset before %s: %w", ad.Name(), sc.ID, err)
-		}
+		shared := sc.Group != "" && !sc.DropDerived
+		if !shared || sc.Group != loaded {
+			loaded = ""
+			if err := ad.Reset(); err != nil {
+				return nil, fmt.Errorf("%s: reset before %s: %w", ad.Name(), sc.ID, err)
+			}
 
-		// A write failure is the adapter's problem, not the harness's: record it
-		// as a failed case and keep going, so one brittle system cannot abort a
-		// comparison run that the others would have completed.
-		var writeErr error
-		for _, ev := range sc.Setup {
-			if err := ad.Write(ev); err != nil {
-				writeErr = fmt.Errorf("write %s: %w", ev.Kind, err)
-				break
+			// A write failure is the adapter's problem, not the harness's: record
+			// it as a failed case and keep going, so one brittle system cannot
+			// abort a comparison run that the others would have completed.
+			writeErr = nil
+			for _, ev := range sc.Setup {
+				if err := ad.Write(ev); err != nil {
+					writeErr = fmt.Errorf("write %s: %w", ev.Kind, err)
+					break
+				}
+			}
+			if shared {
+				loaded = sc.Group
 			}
 		}
 		if writeErr != nil {

@@ -45,7 +45,10 @@ func Expand(suite []Scenario, seeds int) []Scenario {
 			v.Query.Task = w
 			out = append(out, v)
 		}
-		for seed := 1; seed <= seeds; seed++ {
+		// A grouped case's history is shared with every other question in the
+		// group, and is already mostly distractors; changing it for one case
+		// would mean writing it again. Its variants are wordings only.
+		for seed := 1; seed <= seeds && sc.Group == ""; seed++ {
 			v := sc
 			v.ID = fmt.Sprintf("%s~d%d", sc.ID, seed)
 			v.Axis, v.Variant = AxisDistractors, fmt.Sprintf("distractor set %d", seed)

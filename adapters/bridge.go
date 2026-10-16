@@ -41,7 +41,7 @@ type bridgeReply struct {
 }
 
 // BridgeDir is where the Python shims live, relative to the repo root.
-const BridgeDir = "bench/adapters"
+const BridgeDir = "adapters/py"
 
 // Discover returns a Bridge for every shim that reports itself runnable.
 //
