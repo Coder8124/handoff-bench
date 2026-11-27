@@ -16,7 +16,7 @@ import (
 // benchmark that silently ran against whatever `logos` happens to be on
 // $PATH would drift out from under its own numbers; this repo would rather
 // fail loudly at Reset than publish a score nobody can reproduce.
-const pinnedLogosVersion = "0.5.0"
+const pinnedLogosVersion = "0.5.9"
 
 // LogosCLI drives the product the way a real agent does: the `logos` binary
 // on $PATH, never an imported package. That boundary is the whole reason this
@@ -25,17 +25,19 @@ const pinnedLogosVersion = "0.5.0"
 // didn't, calling the CLI is the only way to be sure this benchmark measures
 // what a user actually gets.
 //
-// KindFact and KindMessage have no CLI primitive of their own (`remember` is
-// MCP-only); both are filed as `logos note`, which is the nearest thing the
-// CLI exposes. That is an approximation, not a bug — see the README's
-// fairness notes — and it means this adapter's numbers are a lower bound on
-// what the MCP-driven product can do, not an exact measurement of it.
+// KindFact and KindMessage are filed with `logos memory add`, the CLI's
+// `remember`: a fact a person states is a memory, and only memories are
+// superseded. Filing them as `logos note` made `context` list every price a
+// history ever mentioned side by side, so supersession scored as leakage the
+// product never shows an agent that uses remember. KindNote stays a note.
 type LogosCLI struct {
 	root string // LOGOS_VAULT for this run — a scratch vault, never the user's
 	repo string // the scenario's code, outside the vault, as a project's repo is
 
 	dirty bool
 	paths map[string]int
+	// unfiled is the history's projectless writes, waiting for a project.
+	unfiled []eval.Event
 }
 
 // NewLogosCLI checks the pinned version before anything else runs, so a
@@ -69,6 +71,7 @@ func (b *LogosCLI) Reset() error {
 	b.root = root
 	b.paths = map[string]int{}
 	b.dirty = false
+	b.unfiled = nil
 	return nil
 }
 
@@ -83,8 +86,24 @@ func (b *LogosCLI) Close() error {
 }
 
 func (b *LogosCLI) cmd(args ...string) *exec.Cmd {
+	return b.cmdAs("", args...)
+}
+
+// cmdAs runs logos as actor, so a note or checkpoint is signed by the agent
+// that wrote it rather than "cli" — attribution cases ask which agent said
+// what. It always runs in the scenario's repo or, before there is one, an
+// empty directory: run from here, a checkpoint recorded logos-bench's own
+// branch and uncommitted files as the scenario's repository state.
+func (b *LogosCLI) cmdAs(actor string, args ...string) *exec.Cmd {
 	cmd := exec.Command("logos", args...)
 	cmd.Env = append(os.Environ(), "LOGOS_VAULT="+b.root)
+	if actor != "" {
+		cmd.Env = append(cmd.Env, "LOGOS_AGENT="+actor)
+	}
+	cmd.Dir = b.root
+	if b.repo != "" {
+		cmd.Dir = b.repo
+	}
 	return cmd
 }
 
@@ -93,18 +112,52 @@ func (b *LogosCLI) Write(ev eval.Event) error {
 	case eval.KindDoc:
 		return b.writeDoc(ev)
 	case eval.KindNote, eval.KindFact, eval.KindMessage:
-		out, err := b.cmd("note", ev.Project, ev.Text).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("logos note: %w: %s", err, out)
+		// A message with no project is the conversation the agent is in, and
+		// `logos note` files one by the directory it runs in — so it belongs
+		// to the project being asked about, which is not known until a read.
+		// Passing "" instead is a usage error that failed every history with
+		// a message in it.
+		if ev.Project == "" {
+			b.unfiled = append(b.unfiled, ev)
+			return nil
 		}
-		b.dirty = true
-		return nil
+		return b.file(ev, ev.Project)
 	case eval.KindCheckpoint:
 		return b.checkpoint(ev)
 	case eval.KindCommit:
 		return b.commit(ev)
 	}
 	return fmt.Errorf("unknown event kind %q", ev.Kind)
+}
+
+// unscoped is the project for a question that names none, and for the notes
+// filed for it. Without one, logos takes the project from the directory it
+// runs in, which here is a temporary path that matches nothing.
+const unscoped = "general"
+
+func (b *LogosCLI) file(ev eval.Event, project string) error {
+	// --at goes before a note's words: logos reads it nowhere else.
+	args := append(append([]string{"note", project}, at(ev)...), ev.Text)
+	if ev.Kind != eval.KindNote {
+		args = append([]string{"memory", "add", "--project", project, ev.Text}, at(ev)...)
+	}
+	out, err := b.cmdAs(ev.Actor, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("logos %s: %w: %s", args[0], err, out)
+	}
+	b.dirty = true
+	return nil
+}
+
+// at dates a write to when the scenario says it happened. Filed at the
+// moment the harness ran, a history of weeks landed in one second: nothing
+// was stale, nothing came before anything else, and a dead end recorded
+// before its file changed could not be told from one recorded after.
+func at(ev eval.Event) []string {
+	if ev.TS <= 0 {
+		return nil
+	}
+	return []string{"--at", "@" + strconv.FormatInt(ev.TS, 10)}
 }
 
 func (b *LogosCLI) checkpoint(ev eval.Event) error {
@@ -124,11 +177,8 @@ func (b *LogosCLI) checkpoint(ev eval.Event) error {
 	if ev.Next != "" {
 		args = append(args, "--next", ev.Next)
 	}
-	cmd := b.cmd(args...)
-	if b.repo != "" {
-		cmd.Dir = b.repo
-	}
-	out, err := cmd.CombinedOutput()
+	args = append(args, at(ev)...)
+	out, err := b.cmdAs(ev.Actor, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("logos checkpoint: %w: %s", err, out)
 	}
@@ -215,6 +265,15 @@ func (b *LogosCLI) git(ts int64, args ...string) error {
 }
 
 func (b *LogosCLI) Read(q eval.Query) (eval.Response, error) {
+	if q.Project == "" {
+		q.Project = unscoped
+	}
+	for _, ev := range b.unfiled {
+		if err := b.file(ev, q.Project); err != nil {
+			return eval.Response{Err: err}, nil
+		}
+	}
+	b.unfiled = nil
 	if b.dirty {
 		if out, err := b.cmd("index").CombinedOutput(); err != nil {
 			return eval.Response{}, fmt.Errorf("logos index: %w: %s", err, out)
@@ -225,11 +284,7 @@ func (b *LogosCLI) Read(q eval.Query) (eval.Response, error) {
 	if q.Budget > 0 {
 		args = append(args, "--budget", strconv.Itoa(q.Budget))
 	}
-	cmd := b.cmd(args...)
-	if b.repo != "" {
-		cmd.Dir = b.repo
-	}
-	out, err := cmd.CombinedOutput()
+	out, err := b.cmd(args...).CombinedOutput()
 	if err != nil {
 		return eval.Response{Err: err}, nil
 	}
@@ -267,3 +322,7 @@ func slugify(s string) string {
 	}
 	return strings.Trim(string(out), "-")
 }
+
+// DocPath is where a document titled title lands in the vault, as `logos
+// context` cites it — the first of that title, under topics/.
+func DocPath(title string) string { return "topics/" + slugify(title) }

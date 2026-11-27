@@ -322,3 +322,45 @@ var filler = []string{
 	"The %[1]s is on the list for the cost-down brainstorm.",
 	"Receiving logged a short shipment from %[2]s; they are sending the balance.",
 }
+
+// caveats are the conditions an approach that partly worked still needs. Key
+// identifies one in a gold label and appears nowhere else in a history.
+var caveats = []struct{ Key, Text string }{
+	{"slower cure profile", "only with the slower cure profile"},
+	{"matte finish", "only on the matte finish"},
+	{"hand-placed shim", "only with a hand-placed shim"},
+	{"second-shift line speed", "only at the second-shift line speed"},
+	{"pre-baked panels", "only on pre-baked panels"},
+	{"wider gasket land", "only if the gasket land is made wider"},
+	{"nitrogen reflow", "only under nitrogen reflow"},
+	{"lot-matched resin", "only with lot-matched resin"},
+}
+
+// causes are root causes a reliability investigation can land on. Key is the
+// phrase a gold label matches; %s is the part.
+var causes = []struct{ Key, Text string }{
+	{"flux residue", "flux residue under the %s"},
+	{"moisture ingress", "moisture ingress at the %s seam"},
+	{"cold solder joint", "a cold solder joint on the %s"},
+	{"electrostatic damage", "electrostatic damage while handling the %s"},
+	{"adhesive creep", "adhesive creep behind the %s"},
+	{"drop-test resonance", "drop-test resonance in the %s"},
+	{"connector fretting", "connector fretting at the %s"},
+	{"plating voids", "plating voids in the %s vias"},
+}
+
+// askParallel asks for everything in flight on a part, whoever is doing it.
+var askParallel = []string{
+	"what's in flight on the %s right now?",
+	"who is doing what on the %s?",
+	"catch me up on all the %s work",
+	"what are the other agents up to with the %s?",
+}
+
+// askUnfinished asks after work an agent started and never reported back on.
+var askUnfinished = []string{
+	"what happened with the %s trial?",
+	"where did the last session leave the %s?",
+	"did the %s experiment come back?",
+	"pick up whatever was running on the %s",
+}

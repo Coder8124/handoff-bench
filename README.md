@@ -11,7 +11,7 @@ optimises for it.
 The suite lives in [`eval`](eval); the systems it drives are in
 [`adapters`](adapters), with the bridges to memory systems not written in Go in
 [`adapters/py`](adapters/py). logos itself is driven only through its CLI,
-pinned to 0.5.0, so the bench measures what a user would install and nothing
+pinned to 0.5.8, so the bench measures what a user would install and nothing
 internal.
 
 ## Running it
@@ -42,15 +42,15 @@ alone cannot tell a real improvement from noise.
 
 **extended** is built from hand-written pools — parts, vendors, people,
 approaches, statement and question templates — into *groups*: one long shared
-history per group, and 27 questions asked of it. That is the LongMemEval
+history per group, and 33 questions asked of it. That is the LongMemEval
 shape: many questions, each answered from a few events buried in a long
 history of unrelated traffic.
 
 | | groups | questions | with `--variants` | history per group |
 |---|---|---|---|---|
-| `--haystack s` | 5 | 135 | 540 | ~5k tokens |
-| `--haystack m` (default) | 5 | 135 | 540 | ~24k tokens |
-| `--haystack l` | 5 | 135 | 540 | ~115k tokens |
+| `--haystack s` | 5 | 165 | 660 | ~5k tokens |
+| `--haystack m` (default) | 5 | 165 | 660 | ~24k tokens |
+| `--haystack l` | 5 | 165 | 660 | ~115k tokens |
 
 `--groups N` scales it linearly; `--seed N` draws a different world. Each group
 asks, of its own history:
@@ -65,6 +65,18 @@ asks, of its own history:
 | abstention | 2 | a part number never recorded — the answer must say so |
 | preference | 3 | a standing instruction from the user |
 | negative-knowledge, supersession, scope | 1 each | continuity handoffs: approaches ruled out, a plan overridden, another project's checkpoint |
+| partial-result | 1 | an approach that works only under a condition — the condition is half the result |
+| disproved-claim | 1 | a root cause one agent recorded and the next disproved — the disproved cause must not appear |
+| died-mid-task | 1 | a session that died with a trial out and no checkpoint — the answer must say nobody saw it finish |
+| parallel-agents | 1 | two agents on one part at once; either checkpoint alone is half of it |
+| staleness | 1 | a dead end recorded against a file reworked since — the answer must flag it may no longer hold |
+| multi-hop-handoff | 1 | five handoffs, each passing on only its own dead end |
+
+The handoff chain is read twice. As a case it passes or fails; in the report
+its dead ends are also grouped by how many handoffs back they were recorded,
+into a **recall by handoff depth** table. A system that hands over only the
+latest checkpoint shows up there as a cliff — full recall at depth 1, none
+beyond — where the pass rate would only show a miss.
 
 A generated label is only worth something if it is right, and nobody reads
 five hundred of them. So the tests read them
@@ -74,6 +86,35 @@ reader handed only the cited evidence must pass every case; no question may
 contain its own answer; a stale value must be present in the history (or it
 tests nothing) and absent from the evidence. A template that breaks a label
 fails the build rather than quietly marking a system down.
+
+## Does the handover change what the agent does?
+
+Recall asks whether the facts came through. The question that matters is
+whether an agent handed them would do the right thing next, and an answer can
+carry every fact and still lead nowhere useful. `act` asks that directly, for
+the cases that have a menu of next moves (eight per group):
+
+```sh
+go run ./cmd/logos-bench act --groups 5 --haystack m
+```
+
+Each system's handover goes to a model (`--model`, default `qwen3.8:27b`,
+temperature 0) with the task and a lettered list of moves; it answers with a
+letter. Every move is labelled: **right** continues the work where it was
+left; **dead** repeats something already ruled out; **stale** acts on a plan or
+claim overturned since, or skips a check whose basis changed; **foreign** acts
+on another project's record; **neutral** is plausible but unsupported — what
+an agent with no context would pick. A reply naming no option is **unparsed**.
+The report gives the right-rate with a cluster-bootstrap interval, the
+mistakes by kind, and the right-rate by skill.
+
+It is a narrower test than it sounds. A menu is a multiple-choice question,
+not an agent loose in a repository: the right move is on the list, so an agent
+that would never have thought of it can still pick it, and **none** — no
+handover at all — is the floor every system has to be read against, not
+zero. The tests check that every menu has a right and a wrong option, that
+the right one moves around, and that every dead move really is ruled out in
+the history.
 
 ## Uncertainty
 
@@ -166,6 +207,14 @@ Baselines are built in and always run:
   and the reason density is a headline column.
 - **vector-rag** — top-k cosine, no lexical arm, no graph, no checkpoint. What
   most "memory layers" reduce to once the marketing is removed.
+
+One more system is opt-in, because it costs a model call per checkpoint:
+
+- **self-notes** (`--self-notes MODEL`) — what an agent with no memory system
+  does when told to leave notes: it keeps its own `HANDOFF.md`, and at every
+  checkpoint (or every 40 events) a model rewrites it from what happened
+  since. The handover is the file. This is the comparison a memory system
+  most needs to beat, because it is what people do instead of installing one.
 
 Third-party systems run as subprocesses over a JSON-lines bridge
 ([`adapters/bridge.go`](adapters/bridge.go)) and are skipped with a printed reason if
@@ -308,7 +357,7 @@ above does not pull; without it that path logs a fallback warning.
   whatever base it is handed, regardless of `embedding_endpoint_type`, and
   Ollama serves that path only under `/v1`. Without it every write returns a
   500 that the server logs as "an unknown error occurred".
-- **Dates do not reach logos.** Its CLI notes carry no timestamp, so every
+- **Dates do not reach logos's notes.** CLI notes carry no timestamp, so every
   event is stamped when the bench writes it, and the temporal questions ("as of
   six weeks ago") cannot be answered from what logos stores. The baselines do
   not print dates either. The temporal skill is reported separately so this
@@ -318,6 +367,87 @@ above does not pull; without it that path logs a fallback warning.
   context command. The benchmark does not use them: `artifact` is an exact-file
   exchange rather than a retrieval surface, and wiring it would score a
   different feature than the one under test.
+
+## Cases from real handoffs
+
+Generated histories are only as realistic as their templates. A Logos vault
+holds the real thing — agents handing work to each other, with the dead ends
+they actually recorded — and `mine` turns it into candidate cases:
+
+```sh
+go run ./cmd/logos-bench mine --vault ~/logos --project brain
+```
+
+Every session that arrives with a task, after earlier sessions recorded dead
+ends, is a candidate: its history is every session before it, its question is
+its task, and its gold is what those sessions ruled out. The strongest are
+**repeats** — an arriving session that recorded, as its own dead end, one an
+earlier session had already ruled out. That is a continuity failure that
+happened, and the case asks whether a system would have prevented it. They are
+listed first. Some "repeats" are an agent copying an earlier entry forward,
+not hitting it again; reading which is which is part of the review.
+
+The output is candidates, not cases. Carry facts come with the full dead-end
+text as their label and no match terms, every case is marked `unreviewed`,
+and the file quotes the vault verbatim — it goes to `data/`, which git ignores.
+A reviewed set, with terms chosen and private detail removed, is what would
+belong in the suite.
+
+## LongMemEval
+
+`longmemeval` runs the real LongMemEval-S (Wu et al., ICLR 2025) against logos
+through the same CLI. Every question gets a fresh vault holding its own
+haystack (about 48 chat sessions, ~115k tokens), one page per session titled
+by its date. The reader sees only what `logos context` returns for the question.
+
+```sh
+hf download xiaowu0162/longmemeval-cleaned longmemeval_s_cleaned.json --repo-type dataset --local-dir data
+go run ./cmd/logos-bench longmemeval --limit 6          # time a few before committing to all of them
+go run ./cmd/logos-bench longmemeval                    # 367 questions: everything but temporal-reasoning
+go run ./cmd/logos-bench longmemeval report             # the table, from whatever has finished
+```
+
+A run has three stages, and each writes a JSON-lines file in `runs/longmemeval`:
+
+1. **retrieve** builds the vaults and reads the context. It uses logos alone,
+   with no model, and records which sessions the context cites.
+2. **answer** runs the reader.
+3. **judge** grades the answers.
+
+A stopped run resumes where it stopped, and records that hold an error are
+retried. One retrieval can be re-read by any reader with `--stage answer`
+into a fresh `--out`.
+
+What keeps the number comparable with published ones:
+
+- **The prompts are the paper's own.** The reader prompt is copied verbatim
+  from `run_generation.py`, the chain-of-thought variant. The judge prompts
+  come from `evaluate_qa.py`, one per question type, and the verdict uses the
+  official rule (`"yes" in reply`). So a difference from a published number
+  comes from the retrieval or the models, not the scoring.
+- **`hypotheses.jsonl` is in the official format.** It can be re-graded with
+  `python3 src/evaluation/evaluate_qa.py gpt-4o hypotheses.jsonl
+  longmemeval_s_cleaned.json`, so a local judge's number can be checked
+  against the reference judge.
+- **Session ids never reach a page.** Evidence sessions are named `answer_…`
+  in the dataset, and a reader shown that name would be shown where the answer
+  is. A test enforces this.
+- **Ollama's context window is fixed per run (`--num-ctx`).** A prompt that
+  fills it is recorded as an error rather than silently truncated.
+- **Recall is reported apart from accuracy.** recall-all and recall-any say
+  whether the evidence sessions were in the context, which is logos's part of
+  the job. Accuracy also depends on the reader.
+
+Temporal-reasoning is left out by default (`--skip none` keeps it): its
+questions ask about elapsed time, which tests the reader's date arithmetic more
+than retrieval. The intervals are Wilson intervals, since each question has its
+own haystack and the questions are independent.
+
+The reader and judge default to the local `qwen3.8:27b`, which takes about four
+minutes per question on a 48 GB Mac (~24 h for the 367). A judge from the same
+model family as the reader is lenient towards it. For a number to set beside
+the paper's, use gpt-4o for both:
+`LME_API_KEY=… go run ./cmd/logos-bench longmemeval --runtime https://api.openai.com/v1 --reader gpt-4o-2024-08-06 --parallel 4`.
 
 ## Adding a system
 

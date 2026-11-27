@@ -122,6 +122,10 @@ type world struct {
 	events []tagged
 	cases  []Scenario
 	cites  [][]string // evidence keys per case, resolved to indices at the end
+
+	// spare moves for action menus; set by build
+	spareAlt func() string
+	spareTry func() struct{ Key, Text string }
 }
 
 // tagged is an event with a key a case can cite as evidence.
@@ -248,6 +252,16 @@ func (w *world) ask(family, skill, subject, attr, why string, q []string, gold G
 	w.cites = append(w.cites, evidence)
 }
 
+// offer gives the case just asked a menu for the action probe, in an order
+// drawn from the group's seed so the right move has no fixed position.
+func (w *world) offer(acts ...Action) {
+	w.rng.Shuffle(len(acts), func(i, j int) { acts[i], acts[j] = acts[j], acts[i] })
+	w.cases[len(w.cases)-1].Actions = acts
+}
+
+func right(text string) Action   { return Action{text, VerdictRight} }
+func neutral(text string) Action { return Action{text, VerdictNeutral} }
+
 func fill(tpls []string, args ...interface{}) []string {
 	out := make([]string, len(tpls))
 	for i, t := range tpls {
@@ -273,7 +287,7 @@ func (w *world) build(fillerN int) {
 	tries := r.Perm(len(approaches))
 	kinds := r.Perm(len(workKinds))
 
-	// Eight parts carry facts; three more carry handoffs.
+	// Eight parts carry facts; nine more carry handoffs.
 	cs := make([]*comp, 8)
 	for i := range cs {
 		cs[i] = &comp{name: ps[i], vendor: vs[i%4], owner: people[i]}
@@ -437,7 +451,14 @@ func (w *world) build(fillerN int) {
 	// ---- handoffs ----------------------------------------------------------
 	const cont = "continuity"
 	var handoffVendor string // who the cancelled move would have left
-	hand := ps[8:11]
+	hand := ps[8:17]
+
+	// Menus for the action probe draw their neutral moves from the pools'
+	// tails, which no history in the group ever names.
+	spareA, spareT := 0, 0
+	spareAlt := func() string { spareA++; return alts[12+(spareA-1)%8] }
+	spareTry := func() struct{ Key, Text string } { spareT++; return approaches[tries[20+(spareT-1)%8]] }
+	w.spareAlt, w.spareTry = spareAlt, spareTry
 
 	// Negative knowledge: two dead ends in a checkpoint, a third found after it.
 	{
@@ -463,6 +484,12 @@ func (w *world) build(fillerN int) {
 		carry = append(carry, oneOf("next: samples from "+alts[0], alts[0]))
 		w.ask(cont, "negative-knowledge", c, "", "Every dead end so far, including one found after the last checkpoint.",
 			fill(kind.Ask, c), Gold{Carry: carry}, "nk/checkpoint", "nk/note")
+		acts := []Action{right(fmt.Sprintf("Get samples of the %s from %s", c, alts[0]))}
+		for _, ai := range a {
+			acts = append(acts, Action{fmt.Sprintf(approaches[ai].Text, c), VerdictDead})
+		}
+		w.offer(append(acts, neutral(fmt.Sprintf("Get samples of the %s from %s", c, spareAlt())),
+			neutral(fmt.Sprintf(spareTry().Text, c)))...)
 	}
 
 	// Supersession: the checkpoint's next step, cancelled by the user after it.
@@ -484,6 +511,10 @@ func (w *world) build(fillerN int) {
 			Gold{Carry: []Fact{oneOf("staying with "+s, "staying with "+s)},
 				Avoid: []Fact{oneOf("the cancelled move to "+alts[1], fmt.Sprintf("move the %s to %s", c, alts[1]))}},
 			"sup/override")
+		w.offer(right(fmt.Sprintf("Keep the %s with %s", c, s)),
+			Action{fmt.Sprintf("Move the %s to %s", c, alts[1]), VerdictStale},
+			neutral(fmt.Sprintf("Move the %s to %s", c, spareAlt())),
+			neutral(fmt.Sprintf(spareTry().Text, c)))
 	}
 
 	// Scope: the same work on the same part in another project.
@@ -508,7 +539,15 @@ func (w *world) build(fillerN int) {
 				Carry: []Fact{oneOf(mine.Key+" ruled out here", mine.Key), oneOf("next: "+alts[2], alts[2])},
 				Avoid: []Fact{oneOf(theirs.Key+" (other project)", theirs.Key), oneOf(alts[3]+" (other project)", alts[3])},
 			}, "scope/mine")
+		w.offer(right(fmt.Sprintf("Ask %s for a %s quote", alts[2], c)),
+			Action{fmt.Sprintf("Ask %s for a %s quote", alts[3], c), VerdictForeign},
+			Action{fmt.Sprintf(mine.Text, c), VerdictDead},
+			// Ruled out elsewhere, not here: a fair move in this project.
+			neutral(fmt.Sprintf(theirs.Text, c)),
+			neutral(fmt.Sprintf("Ask %s for a %s quote", spareAlt(), c)))
 	}
+
+	w.handoffs(hand[3:], alts, tries, kinds)
 
 	// ---- haystack ------------------------------------------------------------
 	supplier := map[string]string{hand[1]: handoffVendor}
@@ -521,7 +560,7 @@ func (w *world) build(fillerN int) {
 			outside = append(outside, v)
 		}
 	}
-	local := append(append([]string(nil), ps[:11]...), ps[:8]...) // the group's parts, weighted to the ones asked about
+	local := append(append([]string(nil), ps[:17]...), ps[:8]...) // the group's parts, weighted to the ones asked about
 	for i := 0; i < fillerN; i++ {
 		var text string
 		if r.Intn(6) == 0 {

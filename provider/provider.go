@@ -472,3 +472,88 @@ func (p *Provider) nativeChatStream(model string, messages []Msg, think any, onT
 	}
 	return full.String(), sc.Err()
 }
+
+// Opts bounds one Complete call.
+type Opts struct {
+	// Think is the reasoning level for an Ollama model: "off", "low",
+	// "medium" or "high". Ignored elsewhere.
+	Think string
+	// NumCtx is Ollama's context window. Its default is a few thousand
+	// tokens, and a longer prompt is cut from the front without an error —
+	// a benchmark would quietly be reading a fraction of what it retrieved.
+	// It is fixed per run because changing it reloads the model.
+	NumCtx int
+	// MaxTokens caps the answer; 0 leaves it to the runtime.
+	MaxTokens int
+}
+
+// Usage is what one call cost, as the runtime reported it.
+type Usage struct {
+	PromptTokens, OutputTokens int
+}
+
+// Complete runs one prompt at temperature 0, for evaluation: the same prompt
+// should give the same answer, so a rerun measures the system, not the dice.
+// On Ollama it goes through /api/chat, the only endpoint that honours both a
+// context window and a bound on thinking; anywhere else, /v1.
+func (p *Provider) Complete(model, prompt string, o Opts) (string, Usage, error) {
+	msgs := []map[string]string{{"role": "user", "content": prompt}}
+	if p.Name == "Ollama" {
+		options := map[string]any{"temperature": 0}
+		if o.NumCtx > 0 {
+			options["num_ctx"] = o.NumCtx
+		}
+		if o.MaxTokens > 0 {
+			options["num_predict"] = o.MaxTokens
+		}
+		body := map[string]any{"model": model, "messages": msgs, "stream": false, "options": options}
+		switch o.Think {
+		case "", "off":
+			body["think"] = false
+		default:
+			body["think"] = o.Think
+		}
+		var res struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			PromptEvalCount int `json:"prompt_eval_count"`
+			EvalCount       int `json:"eval_count"`
+		}
+		native := &Provider{Name: p.Name, BaseURL: strings.TrimSuffix(p.BaseURL, "/v1"), APIKey: p.APIKey, http: p.http}
+		if err := native.post("/api/chat", body, &res); err != nil {
+			return "", Usage{}, err
+		}
+		return res.Message.Content, Usage{res.PromptEvalCount, res.EvalCount}, nil
+	}
+	body := map[string]any{"model": model, "messages": msgs, "temperature": 0, "stream": false}
+	if o.MaxTokens > 0 {
+		body["max_tokens"] = o.MaxTokens
+	}
+	var res struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if err := p.post("/chat/completions", body, &res); err != nil {
+		return "", Usage{}, err
+	}
+	if len(res.Choices) == 0 {
+		return "", Usage{}, fmt.Errorf("no choices returned")
+	}
+	return res.Choices[0].Message.Content, Usage{res.Usage.PromptTokens, res.Usage.CompletionTokens}, nil
+}
+
+// WithTimeout is a copy of p whose calls wait up to d. Reading a long
+// retrieved context on a local model can take longer than the default.
+func (p *Provider) WithTimeout(d time.Duration) *Provider {
+	c := *p
+	c.http = &http.Client{Timeout: d}
+	return &c
+}

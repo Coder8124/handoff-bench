@@ -1,2 +1,8 @@
 /bin/
 .venv*/
+data/
+/runs/
+
+# LongMemEval-V2 checkout, data and virtualenv
+.lme-v2/
+__pycache__/

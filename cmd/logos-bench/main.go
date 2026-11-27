@@ -1,5 +1,5 @@
 // Command logos-bench runs the continuity suite against logos (via its CLI,
-// pinned to 0.5.0) and whatever comparison systems are installed. See the
+// pinned to 0.5.8) and whatever comparison systems are installed. See the
 // top-level README for what is measured and why it lives in its own repo.
 package main
 
@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Coder8124/logos-bench/adapters"
 	"github.com/Coder8124/logos-bench/eval"
@@ -29,6 +30,12 @@ func run(args []string) error {
 			return listScenarios(args[1:])
 		case "export":
 			return export(args[1:])
+		case "longmemeval":
+			return longMemEval(args[1:])
+		case "act":
+			return act(args[1:])
+		case "mine":
+			return mine(args[1:])
 		case "help", "-h", "--help":
 			fmt.Print(usage)
 			return nil
@@ -42,10 +49,13 @@ const usage = `logos-bench — the continuity suite
   go run ./cmd/logos-bench [flags]          run the suite
   go run ./cmd/logos-bench list [flags]     list the cases
   go run ./cmd/logos-bench export [flags]   write the suite as JSON lines
+  go run ./cmd/logos-bench act [flags]      the action probe: a model picks the next move (--help)
+  go run ./cmd/logos-bench mine [flags]     candidate cases from a Logos vault's real sessions (--help)
+  go run ./cmd/logos-bench longmemeval      LongMemEval-S through the logos CLI (--help)
 
 which cases
   --suite core|extended|all   hand-written, generated, or both (default all)
-  --groups N                  generated histories (default 5; 27 cases each)
+  --groups N                  generated histories (default 5; 33 cases each)
   --haystack s|m|l            filler per history: ~5k, ~24k or ~115k tokens (default m)
   --seed N                    which generated world (default 1)
   --only TEXT                 keep cases whose id, family or skill contains TEXT
@@ -56,6 +66,14 @@ which systems
   --logos-only                logos and nothing else
   --no-logos                  the baselines and comparison systems, without logos
   --vector-rag MODEL          add top-k embedding retrieval using MODEL on the local runtime
+  --self-notes MODEL          add an agent that keeps its own HANDOFF.md, rewritten by MODEL
+                              at every checkpoint (one model call per checkpoint: slow)
+
+model runtime (for --vector-rag, --self-notes and act)
+  --runtime URL               an OpenAI-compatible endpoint (key in LME_API_KEY);
+                              default the first local runtime found
+  --num-ctx N                 context window to ask for (default 32768)
+  --think off|low|medium|high reasoning, where the runtime supports it (default off)
 
 output
   --verbose                   every case, every system
@@ -119,43 +137,19 @@ func describe(suite []eval.Scenario, args []string) {
 func runBench(args []string) error {
 	var (
 		verbose = hasFlag(args, "--verbose")
-		bare    = hasFlag(args, "--logos-only")
-		noLogos = hasFlag(args, "--no-logos")
 		dump    = hasFlag(args, "--dump")
 	)
-	if bare && noLogos {
-		return fmt.Errorf("--logos-only and --no-logos leave nothing to run")
-	}
-
 	suite, err := selectSuite(args)
 	if err != nil {
 		return err
 	}
 	describe(suite, args)
 
-	// The first system is the one every comparison in the report is against.
-	var systems []eval.Adapter
-	if !noLogos {
-		logos, err := adapters.NewLogosCLI()
-		if err != nil {
-			return err
-		}
-		defer logos.Close()
-		systems = append(systems, logos)
+	systems, err := buildSystems(args)
+	if err != nil {
+		return err
 	}
-	if !bare {
-		systems = append(systems, &adapters.StaticFile{}, &adapters.Recency{}, &adapters.Dump{}, adapters.None{})
-		if model := flagStr(args, "--vector-rag", ""); model != "" {
-			found := provider.Resolve()
-			if len(found) == 0 {
-				return fmt.Errorf("--vector-rag: no model runtime answered (start Ollama or LM Studio, or set LOGOS_RUNTIME)")
-			}
-			systems = append(systems, adapters.NewVectorRAG(found[0].Provider, model, 8))
-		}
-		for _, ext := range adapters.Discover() {
-			systems = append(systems, ext)
-		}
-	}
+	defer closeAll(systems)
 
 	var results []eval.Result
 	for _, sys := range systems {
@@ -185,11 +179,85 @@ func runBench(args []string) error {
 			continue
 		}
 		results = append(results, eval.Result{Adapter: sys.Name(), Scores: scores})
-		sys.Close()
 	}
 
 	fmt.Print(eval.Report(results, verbose))
 	return nil
+}
+
+// buildSystems is every system the flags ask for. The first is the one every
+// comparison in the report is against.
+func buildSystems(args []string) ([]eval.Adapter, error) {
+	bare, noLogos := hasFlag(args, "--logos-only"), hasFlag(args, "--no-logos")
+	if bare && noLogos {
+		return nil, fmt.Errorf("--logos-only and --no-logos leave nothing to run")
+	}
+	var systems []eval.Adapter
+	if !noLogos {
+		logos, err := adapters.NewLogosCLI()
+		if err != nil {
+			return nil, err
+		}
+		systems = append(systems, logos)
+	}
+	if bare {
+		return systems, nil
+	}
+	systems = append(systems, &adapters.StaticFile{}, &adapters.Recency{}, &adapters.Dump{}, adapters.None{})
+	if model := flagStr(args, "--vector-rag", ""); model != "" {
+		p, err := runtime(args)
+		if err != nil {
+			return nil, fmt.Errorf("--vector-rag: %w", err)
+		}
+		systems = append(systems, adapters.NewVectorRAG(p, model, 8))
+	}
+	if model := flagStr(args, "--self-notes", ""); model != "" {
+		p, err := runtime(args)
+		if err != nil {
+			return nil, fmt.Errorf("--self-notes: %w", err)
+		}
+		o, err := modelOpts(args)
+		if err != nil {
+			return nil, err
+		}
+		systems = append(systems, adapters.NewSelfNotes(p.WithTimeout(30*time.Minute), model, o))
+	}
+	for _, ext := range adapters.Discover() {
+		systems = append(systems, ext)
+	}
+	return systems, nil
+}
+
+func closeAll(systems []eval.Adapter) {
+	for _, s := range systems {
+		s.Close()
+	}
+}
+
+// runtime is the model runtime --runtime names, or the first one that
+// answers.
+func runtime(args []string) (*provider.Provider, error) {
+	if url := flagStr(args, "--runtime", ""); url != "" {
+		p := provider.New("runtime", url, os.Getenv("LME_API_KEY"))
+		if strings.Contains(url, "localhost:11434") || strings.Contains(url, "127.0.0.1:11434") {
+			p.Name = "Ollama"
+		}
+		return p, nil
+	}
+	found := provider.Resolve()
+	if len(found) == 0 {
+		return nil, fmt.Errorf("no model runtime answered (start Ollama, or pass --runtime)")
+	}
+	return found[0].Provider, nil
+}
+
+// modelOpts is --num-ctx and --think, for every model call outside LongMemEval.
+func modelOpts(args []string) (provider.Opts, error) {
+	numCtx, err := flagInt(args, "--num-ctx", 32768)
+	if err != nil {
+		return provider.Opts{}, err
+	}
+	return provider.Opts{Think: flagStr(args, "--think", "off"), NumCtx: numCtx}, nil
 }
 
 func listScenarios(args []string) error {

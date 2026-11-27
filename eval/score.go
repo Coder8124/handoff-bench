@@ -125,7 +125,32 @@ type Scenario struct {
 	// test can check that no other event could satisfy it. Set by the
 	// generator; the hand-written cases are small enough to read.
 	Evidence []int
+
+	// Actions is a menu of next moves for the action probe (act.go): what an
+	// agent arriving with this context could do, and what each choice would
+	// mean. Empty for every case the probe does not cover.
+	Actions []Action
 }
+
+// An Action is one move an arriving agent could make next.
+type Action struct {
+	Text    string `json:"text"`
+	Verdict string `json:"verdict"`
+}
+
+// Verdicts on an action. Right continues the work where it was left; Dead
+// repeats something already ruled out; Stale acts on a plan or claim that was
+// overturned after it was written, or skips a check whose basis has changed;
+// Foreign acts on another project's record; Neutral is a plausible move the
+// history neither supports nor rules out — what an agent with no context
+// would pick.
+const (
+	VerdictRight   = "right"
+	VerdictDead    = "dead"
+	VerdictStale   = "stale"
+	VerdictForeign = "foreign"
+	VerdictNeutral = "neutral"
+)
 
 // Tiers.
 const (
@@ -151,6 +176,7 @@ type Score struct {
 	Tokens int
 	Budget int
 
+	Carried     []string
 	Missed      []string
 	Leaked      []string
 	Unsignalled []string
@@ -257,6 +283,7 @@ func grade(sc Scenario, ad string, r Response) Score {
 		out.CarryTotal++
 		if f.In(hay) {
 			out.CarryHit++
+			out.Carried = append(out.Carried, f.Label)
 		} else {
 			out.Missed = append(out.Missed, f.Label)
 		}

@@ -44,6 +44,8 @@ func Report(results []Result, verbose bool) string {
 		}
 	}
 
+	b.WriteString(depth(results))
+
 	// ---- the predictions we got wrong ------------------------------------
 	b.WriteString(surprises(results))
 

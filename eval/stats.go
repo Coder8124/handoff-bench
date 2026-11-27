@@ -63,19 +63,25 @@ func PassCI(scores []Score) (lo, hi float64, n int) {
 			size[i]++
 		}
 	}
+	lo, hi = rateCI(pass, size)
+	return lo, hi, len(keys)
+}
+
+// rateCI is a 95% bootstrap interval on sum(hit)/sum(size), resampling the
+// clusters the two slices index.
+func rateCI(hit, size []float64) (lo, hi float64) {
 	rng := rand.New(rand.NewSource(1))
 	stats := make([]float64, bootReps)
 	for r := range stats {
 		var p, n float64
-		for range keys {
-			j := rng.Intn(len(keys))
-			p += pass[j]
+		for range hit {
+			j := rng.Intn(len(hit))
+			p += hit[j]
 			n += size[j]
 		}
 		stats[r] = p / n
 	}
-	lo, hi = percentiles(stats)
-	return lo, hi, len(keys)
+	return percentiles(stats)
 }
 
 // A Paired comparison of one system against another on the same questions.

@@ -76,6 +76,8 @@ type exportCase struct {
 	// DropDerived asks the system to discard every index it could rebuild
 	// between the history and the question.
 	DropDerived bool `json:"drop_derived,omitempty"`
+	// Actions is the action probe's menu, where the case has one.
+	Actions []Action `json:"actions,omitempty"`
 }
 
 // Export writes the suite as JSON lines: each history before the first case
@@ -110,7 +112,7 @@ func Export(w io.Writer, suite []Scenario) error {
 			History: hist, Question: sc.Query.Task, Wordings: sc.Wordings,
 			Project: sc.Query.Project, Agent: sc.Query.Agent, Budget: sc.Query.Budget,
 			Now: sc.Query.Now, Carry: facts(sc.Gold.Carry), Avoid: facts(sc.Gold.Avoid),
-			Signal: facts(sc.Gold.Signal), Evidence: sc.Evidence, DropDerived: sc.DropDerived,
+			Signal: facts(sc.Gold.Signal), Evidence: sc.Evidence, DropDerived: sc.DropDerived, Actions: sc.Actions,
 		}
 		if c.Now == 0 {
 			c.Now = benchNow

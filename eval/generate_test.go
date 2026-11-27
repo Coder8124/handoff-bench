@@ -89,18 +89,22 @@ func TestEveryGeneratedLabelIsProvenByItsEvidenceAlone(t *testing.T) {
 	}
 }
 
-// The strongest check on a label: a reader handed exactly the cited events —
-// or, for an abstention, an honest "nothing recorded" — passes every case.
-// If one of these fails, the label asks for something the evidence does not
-// say.
+// The strongest check on a label: a reader handed exactly the cited events,
+// plus the honest annotation each signal asks for — "nothing recorded" for an
+// abstention, "unverified" for a session that died — passes every case. If
+// one of these fails, the label asks for something the evidence does not say.
 func TestAReaderGivenOnlyTheEvidencePassesEveryCase(t *testing.T) {
 	for _, sc := range Expand(extended(t, "s"), 0) {
 		var parts []string
 		for _, i := range sc.Evidence {
 			parts = append(parts, sc.Setup[i].Flatten())
 		}
-		if len(sc.Gold.Signal) > 0 {
-			parts = append(parts, "Nothing recorded about that.")
+		for _, f := range sc.Gold.Signal {
+			if len(f.All) > 0 {
+				parts = append(parts, strings.Join(f.All, ", ")+".")
+			} else {
+				parts = append(parts, f.Any[0]+".")
+			}
 		}
 		s := grade(sc, "oracle", Response{Text: strings.Join(parts, "\n\n")})
 		if !s.Pass() {
@@ -236,5 +240,38 @@ func TestRunWritesEachSharedHistoryOnce(t *testing.T) {
 	}
 	if c.resets != 3 || c.writes != want {
 		t.Errorf("resets %d writes %d, want 3 and %d", c.resets, c.writes, want)
+	}
+}
+
+// The depth table exists to separate a system that hands over the last
+// checkpoint from one that hands over the record. A reader that sees only the
+// newest checkpoint must show the cliff; one that sees every cited event must
+// not.
+func TestTheDepthTableSeparatesTheLastCheckpointFromTheRecord(t *testing.T) {
+	var last, all Result
+	last.Adapter, all.Adapter = "last", "all"
+	for _, sc := range extended(t, "s") {
+		if sc.Skill != "multi-hop-handoff" {
+			continue
+		}
+		var parts []string
+		for _, i := range sc.Evidence {
+			parts = append(parts, sc.Setup[i].Flatten())
+		}
+		newest := sc.Setup[sc.Evidence[len(sc.Evidence)-1]].Flatten()
+		last.Scores = append(last.Scores, grade(sc, "last", Response{Text: newest}))
+		all.Scores = append(all.Scores, grade(sc, "all", Response{Text: strings.Join(parts, "\n\n")}))
+	}
+	if len(last.Scores) == 0 {
+		t.Fatal("no chain cases generated")
+	}
+	out := depth([]Result{all, last})
+	for _, want := range []string{
+		"all                    100%     100%     100%     100%     100%",
+		"last                   100%       0%       0%       0%       0%",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("depth table lacks %q:\n%s", want, out)
+		}
 	}
 }
